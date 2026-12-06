@@ -49,7 +49,7 @@
     .err.show { display: block; }
     .metrics {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 12px;
       margin: 0 0 28px;
     }
@@ -86,7 +86,7 @@
 <body>
   <main>
     <h1>Qubit Cats 成交记录</h1>
-    <p class="sub">公开看板，数据来自以太坊链上的成交事件，不是官方站点。官方市场：<a href="https://qubitcats.com/#/market" target="_blank" rel="noopener">qubitcats.com/#/market</a></p>
+    <p class="sub">公开看板，数据来自以太坊链上的成交和挂单事件，不是官方站点。官方市场：<a href="https://qubitcats.com/#/market" target="_blank" rel="noopener">qubitcats.com/#/market</a></p>
     <div class="bar">
       <span id="live"><span class="dot off" id="dot"></span><span id="liveText">尚未加载</span></span>
       <span class="meta" id="asOf"></span>
@@ -99,6 +99,7 @@
     </div>
     <div class="err" id="err"></div>
     <div class="metrics">
+      <div class="metric"><div class="k">地板价</div><div class="v" id="mFloor">—</div><div class="s" id="sFloor">当前最低挂单</div></div>
       <div class="metric"><div class="k">累计成交</div><div class="v" id="mSales">—</div><div class="s">链上全部记录</div></div>
       <div class="metric"><div class="k">总成交量</div><div class="v" id="mVol">—</div><div class="s">ETH</div></div>
       <div class="metric"><div class="k">最新成交价</div><div class="v" id="mLast">—</div><div class="s" id="sLast"></div></div>
@@ -134,6 +135,7 @@
     ];
 
     let lastSales = [];
+    let lastListed = [];
     let lastTip = 0;
     let fetchedAt = 0;
     let timer = null;
@@ -222,7 +224,70 @@
       }
     }
 
-    async function loadSales() {
+    function logKey(log) {
+      return [hexToInt(log.blockNumber), hexToInt(log.logIndex || "0x0")];
+    }
+
+    function keyGt(a, b) {
+      return a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+    }
+
+    function topicOf(log) {
+      return (log.topics[0] || "").toLowerCase();
+    }
+
+    function decodeListed(log) {
+      const data = log.data.startsWith("0x") ? log.data.slice(2) : log.data;
+      return {
+        tokenId: hexToInt(log.topics[1]),
+        price: BigInt("0x" + data.slice(64, 128)),
+        expiry: hexToInt("0x" + (data.slice(128, 192) || "0")),
+        cancelHash: "0x" + data.slice(192, 256).toLowerCase(),
+        key: logKey(log),
+        removed: !!log.removed
+      };
+    }
+
+    function activeListings(logs, tip) {
+      const listings = new Map();
+      const cancels = new Set();
+      const lastSold = new Map();
+      const lastUnvault = new Map();
+      for (const log of logs) {
+        if (log.removed) continue;
+        const t0 = topicOf(log);
+        const k = logKey(log);
+        if (t0 === CANCEL) {
+          cancels.add((log.topics[1] || "").toLowerCase());
+        } else if (t0 === SOLD) {
+          const id = hexToInt(log.topics[1]);
+          const prev = lastSold.get(id);
+          if (!prev || keyGt(k, prev)) lastSold.set(id, k);
+        } else if (t0 === UNVAULT) {
+          const id = hexToInt(log.topics[1]);
+          const prev = lastUnvault.get(id);
+          if (!prev || keyGt(k, prev)) lastUnvault.set(id, k);
+        } else if (t0 === LISTED) {
+          const rec = decodeListed(log);
+          const prev = listings.get(rec.tokenId);
+          if (!prev || keyGt(rec.key, prev.key)) listings.set(rec.tokenId, rec);
+        }
+      }
+      const active = [];
+      for (const rec of listings.values()) {
+        if (cancels.has(rec.cancelHash)) continue;
+        const sold = lastSold.get(rec.tokenId);
+        if (sold && keyGt(sold, rec.key)) continue;
+        const unvaulted = lastUnvault.get(rec.tokenId);
+        if (unvaulted && keyGt(unvaulted, rec.key)) continue;
+        if (rec.expiry && tip >= rec.expiry) continue;
+        active.push(rec);
+      }
+      active.sort((a, b) => (a.price < b.price ? -1 : a.price > b.price ? 1 : a.tokenId - b.tokenId));
+      return active;
+    }
+
+    async function loadMarket() {
       const tipHex = await rpc("eth_blockNumber", []);
       const tip = hexToInt(tipHex);
       const logs = [];
@@ -232,17 +297,40 @@
           address: CONTRACT,
           fromBlock: "0x" + from.toString(16),
           toBlock: "0x" + to.toString(16),
-          topics: [SOLD]
+          topics: [[SOLD, LISTED, CANCEL, UNVAULT]]
         }]);
         logs.push.apply(logs, part || []);
       }
-      const sales = logs.map(decodeSold).filter((s) => !s.removed);
+      const sales = logs.filter((l) => topicOf(l) === SOLD).map(decodeSold).filter((s) => !s.removed);
       sales.sort((a, b) => b.block - a.block || b.logIndex - a.logIndex);
       await fillMissingTimes(sales);
-      return { sales: sales, tip: tip };
+      const listed = activeListings(logs, tip);
+      return { sales: sales, tip: tip, listed: listed };
     }
 
-    function render(sales, tip, atMs) {
+    function renderFloor(listed) {
+      const el = $("sFloor");
+      el.textContent = "";
+      if (!listed.length) {
+        $("mFloor").textContent = "暂无挂单";
+        el.textContent = "当前市场";
+        return;
+      }
+      const floor = listed[0];
+      $("mFloor").textContent = weiToEth(floor.price);
+      el.appendChild(document.createTextNode("ETH · 最低挂单 "));
+      const a = document.createElement("a");
+      a.className = "cat";
+      a.href = "https://qubitcats.com/#/token/" + floor.tokenId;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = "#" + floor.tokenId;
+      el.appendChild(a);
+      el.appendChild(document.createTextNode(" · 在售 " + listed.length.toLocaleString("zh-CN")));
+    }
+
+    function render(sales, listed, tip, atMs) {
+      renderFloor(listed);
       const n = sales.length;
       $("mSales").textContent = n.toLocaleString("zh-CN");
       let vol = 0n;
@@ -334,11 +422,12 @@
       $("refreshBtn").disabled = true;
       setLive("load", "正在刷新…");
       try {
-        const { sales, tip } = await loadSales();
+        const { sales, tip, listed } = await loadMarket();
         fetchedAt = Date.now();
         lastSales = sales;
+        lastListed = listed;
         lastTip = tip;
-        render(sales, tip, fetchedAt);
+        render(sales, listed, tip, fetchedAt);
         showErr("");
         setLive("on", "自动刷新已开，每 15 秒");
       } catch (e) {
@@ -366,10 +455,10 @@
 
     $("refreshBtn").addEventListener("click", load);
     $("q").addEventListener("input", () => {
-      if (lastSales.length) render(lastSales, lastTip, fetchedAt);
+      if (lastSales.length || lastListed.length) render(lastSales, lastListed, lastTip, fetchedAt);
     });
     $("range").addEventListener("change", () => {
-      if (lastSales.length) render(lastSales, lastTip, fetchedAt);
+      if (lastSales.length || lastListed.length) render(lastSales, lastListed, lastTip, fetchedAt);
     });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) load();
