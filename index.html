@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Qubit Cats 成交记录</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101114;
+      --fg: #ececec;
+      --muted: #9a9aa3;
+      --line: #2a2b31;
+      --card: #18191e;
+      --accent: #8fb3ff;
+      --danger: #ff7a7a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.5 ui-sans-serif, system-ui, "PingFang SC", "Noto Sans SC", sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+    }
+    main { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+    h1 { font-size: 24px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); margin: 0 0 24px; }
+    .sub a { color: var(--accent); text-decoration: none; }
+    .sub a:hover { text-decoration: underline; }
+    .bar {
+      display: flex; flex-wrap: wrap; gap: 10px 16px;
+      align-items: center; margin: 0 0 20px;
+    }
+    .bar .meta { color: var(--muted); font-size: 13px; }
+    button, input, select {
+      font: inherit; color: var(--fg); background: var(--card);
+      border: 1px solid var(--line); border-radius: 8px;
+    }
+    button { cursor: pointer; padding: 6px 12px; }
+    button:hover { border-color: #4a4b55; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    input, select { padding: 6px 10px; }
+    input { min-width: 180px; }
+    .err {
+      display: none; margin: 0 0 16px; padding: 10px 12px;
+      border: 1px solid #5a2a2a; background: #2a1616;
+      color: var(--danger); border-radius: 8px;
+    }
+    .err.show { display: block; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin: 0 0 28px;
+    }
+    .metric {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .metric .k { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+    .metric .v { font-size: 22px; font-weight: 600; letter-spacing: -0.03em; }
+    .metric .s { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    h2 { font-size: 16px; font-weight: 600; margin: 0 0 6px; }
+    .note { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; background: var(--card); }
+    tr:last-child td { border-bottom: 0; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    a.cat, a.tx { color: var(--accent); text-decoration: none; }
+    a.cat:hover, a.tx:hover { text-decoration: underline; }
+    .dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: #3dd68c; margin-right: 6px; vertical-align: middle;
+    }
+    .dot.off { background: #6b6b73; }
+    .dot.spin { background: #e6c15a; }
+    @media (max-width: 720px) {
+      .metrics { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Qubit Cats 成交记录</h1>
+    <p class="sub">公开看板，数据来自以太坊链上的成交事件，不是官方站点。官方市场：<a href="https://qubitcats.com/#/market" target="_blank" rel="noopener">qubitcats.com/#/market</a></p>
+    <div class="bar">
+      <span id="live"><span class="dot off" id="dot"></span><span id="liveText">尚未加载</span></span>
+      <span class="meta" id="asOf"></span>
+      <button type="button" id="refreshBtn">立即刷新</button>
+      <select id="range">
+        <option value="100">最近 100 笔</option>
+        <option value="all">全部成交</option>
+      </select>
+      <input type="search" id="q" placeholder="按猫编号筛选" autocomplete="off">
+    </div>
+    <div class="err" id="err"></div>
+    <div class="metrics">
+      <div class="metric"><div class="k">累计成交</div><div class="v" id="mSales">—</div><div class="s">链上全部记录</div></div>
+      <div class="metric"><div class="k">总成交量</div><div class="v" id="mVol">—</div><div class="s">ETH</div></div>
+      <div class="metric"><div class="k">最新成交价</div><div class="v" id="mLast">—</div><div class="s" id="sLast"></div></div>
+      <div class="metric"><div class="k">历史最低成交</div><div class="v" id="mMin">—</div><div class="s" id="sMin"></div></div>
+    </div>
+    <h2>成交明细</h2>
+    <p class="note" id="windowNote">时间均为 Asia/Shanghai，来自区块时间。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>编号</th>
+            <th class="num">价格 (ETH)</th>
+            <th>时间</th>
+            <th>交易</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    const CONTRACT = "0x3fE0AcebC6dF928BC480f1a24811c4c216b95A59";
+    const SOLD = "0x3ab0bfd2ac81972c224e66409a4796fc195e19f9828935a424f47e0c7d6d486d";
+    const START_BLOCK = 26569000;
+    const CHUNK = 5000;
+    const REFRESH_MS = 15000;
+    const TZ = "Asia/Shanghai";
+    const RPCS = [
+      "https://ethereum.publicnode.com",
+      "https://1rpc.io/eth",
+      "https://eth.drpc.org"
+    ];
+
+    let lastSales = [];
+    let lastTip = 0;
+    let fetchedAt = 0;
+    let timer = null;
+    let loading = false;
+
+    const $ = (id) => document.getElementById(id);
+
+    function fmtTime(date) {
+      const parts = new Intl.DateTimeFormat("zh-CN", {
+        timeZone: TZ,
+        year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+        hour12: false
+      }).formatToParts(date);
+      const g = (t) => parts.find((p) => p.type === t).value;
+      return g("year") + "-" + g("month") + "-" + g("day") + " " + g("hour") + ":" + g("minute") + ":" + g("second") + " Asia/Shanghai";
+    }
+
+    function weiToEth(wei) {
+      let s = typeof wei === "bigint" ? wei.toString() : String(wei);
+      const neg = s.startsWith("-");
+      if (neg) s = s.slice(1);
+      s = s.replace(/^0+/, "") || "0";
+      if (s.length <= 18) s = s.padStart(18, "0");
+      const whole = s.slice(0, s.length - 18) || "0";
+      const frac = s.slice(s.length - 18).replace(/0+$/, "");
+      return (neg ? "-" : "") + (frac ? whole + "." + frac : whole);
+    }
+
+    function shortTx(tx) {
+      return tx.slice(0, 10) + "…" + tx.slice(-6);
+    }
+
+    function hexToInt(h) {
+      return Number(BigInt(h));
+    }
+
+    async function rpc(method, params) {
+      let lastErr = null;
+      for (const url of RPCS) {
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: method, params: params })
+          });
+          if (!res.ok) throw new Error(url + " HTTP " + res.status);
+          const j = await res.json();
+          if (j.error) throw new Error(j.error.message || "RPC error");
+          return j.result;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr || new Error("全部节点都不可用");
+    }
+
+    function decodeSold(log) {
+      const tokenId = hexToInt(log.topics[1]);
+      const data = log.data.startsWith("0x") ? log.data.slice(2) : log.data;
+      const price = BigInt("0x" + data.slice(64, 128));
+      const block = hexToInt(log.blockNumber);
+      let timeMs = 0;
+      if (log.blockTimestamp) timeMs = hexToInt(log.blockTimestamp) * 1000;
+      return {
+        tokenId: tokenId,
+        price: price,
+        block: block,
+        timeMs: timeMs,
+        tx: log.transactionHash,
+        logIndex: hexToInt(log.logIndex || "0x0"),
+        removed: !!log.removed
+      };
+    }
+
+    async function fillMissingTimes(sales) {
+      const missing = [...new Set(sales.filter((s) => !s.timeMs).map((s) => s.block))];
+      if (!missing.length) return;
+      const cache = {};
+      for (const b of missing) {
+        const block = await rpc("eth_getBlockByNumber", ["0x" + b.toString(16), false]);
+        if (block && block.timestamp) cache[b] = hexToInt(block.timestamp) * 1000;
+      }
+      for (const s of sales) {
+        if (!s.timeMs && cache[s.block]) s.timeMs = cache[s.block];
+      }
+    }
+
+    async function loadSales() {
+      const tipHex = await rpc("eth_blockNumber", []);
+      const tip = hexToInt(tipHex);
+      const logs = [];
+      for (let from = START_BLOCK; from <= tip; from += CHUNK) {
+        const to = Math.min(from + CHUNK - 1, tip);
+        const part = await rpc("eth_getLogs", [{
+          address: CONTRACT,
+          fromBlock: "0x" + from.toString(16),
+          toBlock: "0x" + to.toString(16),
+          topics: [SOLD]
+        }]);
+        logs.push.apply(logs, part || []);
+      }
+      const sales = logs.map(decodeSold).filter((s) => !s.removed);
+      sales.sort((a, b) => b.block - a.block || b.logIndex - a.logIndex);
+      await fillMissingTimes(sales);
+      return { sales: sales, tip: tip };
+    }
+
+    function render(sales, tip, atMs) {
+      const n = sales.length;
+      $("mSales").textContent = n.toLocaleString("zh-CN");
+      let vol = 0n;
+      for (const s of sales) vol += s.price;
+      $("mVol").textContent = n ? weiToEth(vol) : "—";
+      if (n) {
+        const last = sales[0];
+        $("mLast").textContent = weiToEth(last.price);
+        $("sLast").textContent = last.timeMs ? fmtTime(new Date(last.timeMs)) : ("#" + last.tokenId);
+        let min = sales[0];
+        for (const s of sales) if (s.price < min.price) min = s;
+        $("mMin").textContent = weiToEth(min.price);
+        $("sMin").textContent = "ETH · #" + min.tokenId;
+      } else {
+        $("mLast").textContent = "—";
+        $("sLast").textContent = "";
+        $("mMin").textContent = "—";
+        $("sMin").textContent = "";
+      }
+
+      const q = $("q").value.trim();
+      let rows = q ? sales.filter((s) => String(s.tokenId).includes(q)) : sales.slice();
+      const range = $("range").value;
+      if (range !== "all") rows = rows.slice(0, Number(range));
+
+      const tbody = $("rows");
+      tbody.textContent = "";
+      for (const s of rows) {
+        const tr = document.createElement("tr");
+        const idTd = document.createElement("td");
+        const a = document.createElement("a");
+        a.className = "cat";
+        a.href = "https://qubitcats.com/#/token/" + s.tokenId;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = "#" + s.tokenId;
+        idTd.appendChild(a);
+
+        const pTd = document.createElement("td");
+        pTd.className = "num";
+        pTd.textContent = weiToEth(s.price);
+
+        const tTd = document.createElement("td");
+        tTd.textContent = s.timeMs ? fmtTime(new Date(s.timeMs)) : ("区块 " + s.block);
+
+        const txTd = document.createElement("td");
+        const txa = document.createElement("a");
+        txa.className = "tx";
+        txa.href = "https://etherscan.io/tx/" + s.tx;
+        txa.target = "_blank";
+        txa.rel = "noopener";
+        txa.textContent = shortTx(s.tx);
+        txTd.appendChild(txa);
+
+        tr.appendChild(idTd);
+        tr.appendChild(pTd);
+        tr.appendChild(tTd);
+        tr.appendChild(txTd);
+        tbody.appendChild(tr);
+      }
+
+      if (n) {
+        const oldest = sales[sales.length - 1];
+        const newest = sales[0];
+        $("windowNote").textContent =
+          "共 " + n + " 笔链上成交，时间均为 Asia/Shanghai，来自区块时间。" +
+          (oldest.timeMs && newest.timeMs
+            ? (" 最早一笔 " + fmtTime(new Date(oldest.timeMs)) + "，最近一笔 " + fmtTime(new Date(newest.timeMs)) + "。")
+            : "");
+      }
+      $("asOf").textContent = "区块 " + tip + " · 更新于 " + fmtTime(new Date(atMs));
+    }
+
+    function setLive(state, text) {
+      $("dot").className = "dot" + (state === "on" ? "" : state === "load" ? " spin" : " off");
+      $("liveText").textContent = text;
+    }
+
+    function showErr(msg) {
+      const el = $("err");
+      if (!msg) { el.classList.remove("show"); el.textContent = ""; return; }
+      el.textContent = msg;
+      el.classList.add("show");
+    }
+
+    async function load() {
+      if (loading) return;
+      loading = true;
+      $("refreshBtn").disabled = true;
+      setLive("load", "正在刷新…");
+      try {
+        const { sales, tip } = await loadSales();
+        fetchedAt = Date.now();
+        lastSales = sales;
+        lastTip = tip;
+        render(sales, tip, fetchedAt);
+        showErr("");
+        setLive("on", "自动刷新已开，每 15 秒");
+      } catch (e) {
+        const msg = (e && e.message) ? e.message : String(e);
+        if (lastSales.length) {
+          showErr("这次没刷新成功，仍显示上次数据：" + msg);
+          setLive("on", "自动刷新已开，每 15 秒");
+        } else {
+          showErr("加载失败：" + msg);
+          setLive("off", "加载失败");
+        }
+      } finally {
+        loading = false;
+        $("refreshBtn").disabled = false;
+      }
+    }
+
+    function schedule() {
+      if (timer) clearInterval(timer);
+      timer = setInterval(() => {
+        if (document.hidden) return;
+        load();
+      }, REFRESH_MS);
+    }
+
+    $("refreshBtn").addEventListener("click", load);
+    $("q").addEventListener("input", () => {
+      if (lastSales.length) render(lastSales, lastTip, fetchedAt);
+    });
+    $("range").addEventListener("change", () => {
+      if (lastSales.length) render(lastSales, lastTip, fetchedAt);
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) load();
+    });
+
+    load();
+    schedule();
+  </script>
+</body>
+</html>
